@@ -90,7 +90,10 @@ function normaliseUid(value) {
 function validateSunMac(uidHex, counterHex, macHex, keyHex) {
   const key = hexToBuffer(keyHex, 16);
   const uid = hexToBuffer(uidHex, 7);
-  const counter = hexToBuffer(counterHex, 3);
+  // The tag mirrors SDMReadCtr in display order, most significant byte first
+  // (for example "000003"). The AN12196 session vector needs the counter
+  // least significant byte first ("030000"), so reverse it here.
+  const counter = Buffer.from(hexToBuffer(counterHex, 3)).reverse();
   const receivedMac = hexToBuffer(macHex, 8);
   const sessionVector = Buffer.concat([
     Buffer.from("3cc300010080", "hex"),
