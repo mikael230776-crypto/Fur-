@@ -112,3 +112,45 @@ test("rejects a valid SUN MAC when its UID belongs to another tag", async () => 
   assert.equal(res.body.status, "NOT_VERIFIED");
   assert.match(res.body.message, /UID does not match/);
 });
+
+test("a genuine SUN tap verifies end to end and records its counter", async () => {
+  process.env.SUPABASE_URL = "https://example.supabase.co";
+  process.env.SUPABASE_SECRET_KEY = "secret";
+  process.env.ENABLE_SUN_VALIDATION = "true";
+  const key = "000102030405060708090A0B0C0D0E0F";
+  process.env.SUN_SDM_FILE_READ_KEY = key;
+
+  // A real tag would send this: UID, counter 3 in display order, and its MAC.
+  const uid = "044A17DA291D90";
+  const sessionKey = aesCmac(
+    Buffer.from(key, "hex"),
+    Buffer.concat([Buffer.from("3cc300010080", "hex"), Buffer.from(uid, "hex"), Buffer.from("030000", "hex")])
+  );
+  const cmac = truncateSdmMac(aesCmac(sessionKey, Buffer.alloc(0))).toString("hex").toUpperCase();
+
+  let counterBody = null;
+  globalThis.fetch = async (url, options = {}) => {
+    const href = String(url);
+    if (href.includes("/rpc/accept_ntag424_counter")) {
+      counterBody = JSON.parse(options.body);
+      return response(true);
+    }
+    if (href.includes("/nfc_tags")) {
+      return response([{ tag_id: "FUR-000003", tag_uid: "04-4A-17-DA-29-1D-90", status: "ACTIVE" }]);
+    }
+    if (href.includes("/Products")) {
+      return response([{ tag_id: "FUR-000003", product: "Organic Cotton Backpack", brand: "Example Brand Ltd", status: "VERIFIED" }]);
+    }
+    if (href.includes("/verification_records")) {
+      return response([{ verification_id: "VR-test", tag_id: "FUR-000003", created_at: "2026-12-07T20:00:00Z", status: "VERIFIED", product: "Organic Cotton Backpack", brand: "Example Brand Ltd" }]);
+    }
+    return response([]);
+  };
+
+  const res = mockRes();
+  await handler({ query: { tagId: "FUR-000003", uid, ctr: "000003", cmac } }, res);
+
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body));
+  assert.equal(res.body.status, "VERIFIED");
+  assert.deepEqual(counterBody, { p_uid: uid, p_counter: 3 });
+});
