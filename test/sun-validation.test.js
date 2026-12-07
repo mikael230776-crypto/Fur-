@@ -1,6 +1,7 @@
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import handler, { validateSunMac } from "../api/verify.js";
+import { aesCmac, truncateSdmMac } from "../api/sun-crypto.js";
 
 const originalFetch = globalThis.fetch;
 const environmentNames = [
@@ -39,7 +40,7 @@ test("validates a deterministic NTAG 424 DNA SUN MAC", () => {
   assert.equal(
     validateSunMac(
       "044617DA291D90",
-      "010000",
+      "000001",
       "7355fad4c9c2d0bb",
       "00000000000000000000000000000000"
     ),
@@ -48,12 +49,28 @@ test("validates a deterministic NTAG 424 DNA SUN MAC", () => {
   assert.equal(
     validateSunMac(
       "044617DA291D90",
-      "010000",
+      "000001",
       "7355fad4c9c2d0ba",
       "00000000000000000000000000000000"
     ),
     false
   );
+});
+
+test("uses the counter as the tag mirrors it (MSB first), per NXP AN12196", () => {
+  // AN12196 example: key 5ACE..., UID 04C767F2066180, counter 1.
+  // The tag shows the counter as "000001"; the session vector uses 010000,
+  // which gives the published session key 3A3E8110E05311F7A3FCF0D969BF2B48.
+  const key = "5ACE7E50AB65D5D51FD5BF5A16B8205B";
+  const sessionKey = aesCmac(
+    Buffer.from(key, "hex"),
+    Buffer.from("3CC30001008004C767F2066180010000", "hex")
+  );
+  assert.equal(sessionKey.toString("hex").toUpperCase(), "3A3E8110E05311F7A3FCF0D969BF2B48");
+  const mac = truncateSdmMac(aesCmac(sessionKey, Buffer.alloc(0))).toString("hex");
+  assert.equal(validateSunMac("04C767F2066180", "000001", mac, key), true);
+  // The reversed form is what the tag never sends, so it must not validate.
+  assert.equal(validateSunMac("04C767F2066180", "010000", mac, key), false);
 });
 
 test("requires SUN data when validation is enabled", async () => {
@@ -87,7 +104,7 @@ test("rejects a valid SUN MAC when its UID belongs to another tag", async () => 
   await handler({ query: {
     tagId: "FUR-000001",
     uid: "044617DA291D90",
-    ctr: "010000",
+    ctr: "000001",
     cmac: "7355fad4c9c2d0bb"
   } }, res);
 
