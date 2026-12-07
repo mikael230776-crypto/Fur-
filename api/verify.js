@@ -292,6 +292,7 @@ export default async function handler(req, res) {
   }
 
   let authenticatedUid = null;
+  let authenticatedCounter = null;
   if (sunValidationEnabled()) {
     const uid = normaliseUid(req.query?.uid);
     const counter = req.query?.ctr;
@@ -325,6 +326,7 @@ export default async function handler(req, res) {
     }
 
     authenticatedUid = uid;
+    authenticatedCounter = counter;
   }
 let repeatedScanDetected = false;
   async function recordScan(resultStatus) {
@@ -420,7 +422,7 @@ try {
     supabaseUrl,
     supabaseSecretKey,
     authenticatedUid,
-    counter
+    authenticatedCounter
   );
 
   if (!counterAccepted) {
