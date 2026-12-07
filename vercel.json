@@ -1,19 +1,24 @@
-{"$schema": "https://openapi.vercel.sh/vercel.json",
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/verify.js": {
       "maxDuration": 10
+    },
+    "api/registry-anchor.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
-  {
-    "source": "/api/dpp/01/:gtin/21/:serialNumber",
-    "destination": "/api/dpp?gtin=:gtin&serialNumber=:serialNumber"
-  },
-  {
-    "source": "/01/:gtin/21/:serialNumber",
-    "destination": "/api/dpp?gtin=:gtin&serialNumber=:serialNumber"
-  }
-],"headers": [
+    {
+      "source": "/api/dpp/01/:gtin/21/:serialNumber",
+      "destination": "/api/dpp?gtin=:gtin&serialNumber=:serialNumber"
+    },
+    {
+      "source": "/01/:gtin/21/:serialNumber",
+      "destination": "/api/dpp?gtin=:gtin&serialNumber=:serialNumber"
+    }
+  ],
+  "headers": [
     {
       "source": "/(.*)",
       "headers": [
@@ -39,6 +44,12 @@
         }
       ]
     }
-  ]
+  ],
+  "crons": [
+    {
+      "path": "/api/registry-anchor",
+      "schedule": "17 2 * * *"
+    }
+  ],
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ':(exclude)registry-roots'"
 }
-
