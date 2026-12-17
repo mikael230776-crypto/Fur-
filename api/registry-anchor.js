@@ -5,6 +5,8 @@ import {
   commitBatch,
   fetchLatestRoot,
   fetchPendingRecords,
+  fetchRoot,
+  fetchTimestamp,
   insertTimestamp,
   readPem,
 } from "./registry-store.js";
@@ -103,6 +105,21 @@ export async function runScheduledJob({ now = new Date(), requestId = randomUUID
         result.github = await publishRootToGitHub(publicRoot, timestamp);
       } catch (error) {
         problems.push(`Publishing batch ${root.batch_number} to GitHub failed: ${error.message}`);
+      }
+    } else if (!root && githubPublishEnabled()) {
+      // No new batch this run: make sure the latest batch is on GitHub too.
+      // Catches a batch made before the token was set, or one whose publish
+      // failed. GitHub answers 422 when the file already exists, which is fine.
+      let latest = null;
+      try {
+        latest = await fetchLatestRoot();
+        if (latest) {
+          const fullRoot = await fetchRoot(latest.batch_number);
+          const timestamp = await fetchTimestamp(latest.batch_number);
+          if (fullRoot) result.github = await publishRootToGitHub(fullRoot, timestamp);
+        }
+      } catch (error) {
+        problems.push(`Publishing batch ${latest?.batch_number ?? "?"} to GitHub failed: ${error.message}`);
       }
     }
 

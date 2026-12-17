@@ -147,7 +147,18 @@ function fakeDb(records) {
         payload: records.find((r) => r.source_table === l.source_table && r.source_id === l.source_id)?.payload ?? null,
       })));
     }
-    if (path.startsWith("registry_root_timestamps")) { db.timestamps.push(body); return ok(null, 201); }
+    if (path.startsWith("registry_root_timestamps")) {
+      if ((options.method || "GET") === "GET") {
+        const n = Number((path.match(/batch_number=eq\.(\d+)/) || [])[1]);
+        return ok(db.timestamps.filter((t) => t.batch_number === n).slice(0, 1));
+      }
+      db.timestamps.push(body);
+      return ok(null, 201);
+    }
+    if (path.startsWith("registry_roots?") && /batch_number=eq\./.test(path)) {
+      const n = Number(path.match(/batch_number=eq\.(\d+)/)[1]);
+      return ok(db.roots.filter((r) => r.batch_number === n).slice(0, 1));
+    }
     if (path.startsWith("registry_roots?")) {
       const limit = Number((path.match(/limit=(\d+)/) || [])[1] || 100);
       return ok([...db.roots].reverse().slice(0, limit));
@@ -245,4 +256,50 @@ test("audit flags a broken chain link and a bad signature", async () => {
   const audit = await runAudit();
   assert.ok(audit.problems.some((p) => /Batch 2: root signature is not valid/.test(p)));
   assert.ok(audit.problems.some((p) => /Batch 2: does not link to batch 1/.test(p)));
+});
+
+test("a batch made before the GitHub token was set is published on a later run", async () => {
+  setEnv();
+  delete process.env.REGISTRY_GITHUB_TOKEN;
+  delete process.env.ALERT_WEBHOOK_URL;
+  fakeDb(records(4));
+  const first = await runScheduledJob({ now: new Date("2026-12-08T02:17:00Z") });
+  assert.equal(first.anchoring.anchored, 4);
+  assert.equal(first.github, null);
+
+  process.env.REGISTRY_GITHUB_TOKEN = "github_pat_test";
+  process.env.REGISTRY_GITHUB_REPO = "example/repo";
+  process.env.REGISTRY_GITHUB_BRANCH = "registry-roots";
+  const original = globalThis.fetch;
+  const puts = [];
+  let exists = false;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).startsWith("https://api.github.com/")) {
+      puts.push({ url: String(url), body: JSON.parse(options.body) });
+      if (exists) return ok({ message: "sha wasn't supplied" }, 422);
+      exists = true;
+      return ok({ commit: { sha: "abc123" } }, 201);
+    }
+    return original(url, options);
+  };
+  try {
+    const second = await runScheduledJob({ now: new Date("2026-12-08T03:17:00Z") });
+    assert.equal(second.ok, true, second.problems.join("; "));
+    assert.equal(second.anchoring.anchored, 0);
+    assert.deepEqual(second.github, { path: "registry-roots/batch-000001.json", alreadyPublished: false, commit: "abc123" });
+    assert.match(puts[0].url, /contents\/registry-roots\/batch-000001\.json$/);
+    assert.equal(puts[0].body.branch, "registry-roots");
+    const file = JSON.parse(Buffer.from(puts[0].body.content, "base64").toString("utf8"));
+    assert.equal(file.batch_number, 1);
+    assert.equal(file.tree_size, 4);
+    assert.ok(file.timestamp && file.timestamp.token_base64, "timestamp travels with the root");
+
+    const third = await runScheduledJob({ now: new Date("2026-12-08T04:17:00Z") });
+    assert.equal(third.ok, true, third.problems.join("; "));
+    assert.equal(third.github.alreadyPublished, true);
+  } finally {
+    delete process.env.REGISTRY_GITHUB_TOKEN;
+    delete process.env.REGISTRY_GITHUB_REPO;
+    delete process.env.REGISTRY_GITHUB_BRANCH;
+  }
 });
