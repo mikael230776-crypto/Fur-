@@ -97,6 +97,36 @@
       font-size: 13px;
       font-weight: 700;
     }
+    .seal-proof {
+      margin-top: 20px;
+      border: 1px solid #b9d8c4;
+      background: #f3faf5;
+      padding: 8px 22px 16px;
+    }
+    .seal-proof.pending { border-color: #deded8; background: #fafaf8; }
+    .seal-proof.problem { border-color: #e2b4b4; background: #fdf5f5; }
+    .seal-proof h2 {
+      margin: 14px 0 6px;
+      font-size: 17px;
+    }
+    .seal-proof p {
+      margin: 6px 0;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+    .seal-proof ul {
+      margin: 8px 0;
+      padding-left: 0;
+      list-style: none;
+      font-size: 14px;
+      line-height: 1.7;
+    }
+    .seal-proof li { padding-left: 1.3em; text-indent: -1.3em; }
+    .seal-proof li::before { content: "✓ "; color: #18733f; font-weight: 700; }
+    .seal-proof li.fail::before { content: "✕ "; color: #a32626; }
+    .seal-proof li.skip::before { content: "– "; color: #777; }
+    .seal-proof a { color: #18733f; font-weight: 700; }
+    .seal-proof .small { font-size: 12px; color: #555; word-break: break-all; }
     .back {
       display: block;
       width: fit-content;
@@ -143,6 +173,8 @@
       <div class="row"><span class="label">Verification ID</span><span id="verificationId"></span></div>
       <div class="row"><span class="label">Registry reference</span><span id="registryReference"></span></div>
     </section>
+
+    <section id="sealProof" class="seal-proof" hidden aria-live="polite"></section>
 
     <p id="message" class="message"></p>
     <p style="text-align:center; font-size:12px; color:#777; margin-top:15px;">
@@ -207,6 +239,7 @@
           details.hidden = false;
           verificationMeta.hidden = false;
           message.textContent = 'This product has been independently verified and recorded in the FUR Verification Registry.';
+          if (data.verificationId) showRegistrySeal(data.verificationId);
         } else {
           status.textContent =
             data.status === 'SUSPENDED' ? '✕ SUSPENDED' :
@@ -222,6 +255,131 @@
         status.textContent = 'VERIFICATION ERROR';
         status.className = 'status not-verified';
         message.textContent = 'The verification service is temporarily unavailable.';
+      }
+    }
+
+    // --- F.U.R Registry seal -------------------------------------------------
+    // Shows which signed Merkle batch holds this product's verification record,
+    // and re-checks in the visitor's own browser that the record's fingerprint
+    // leads to that batch's signed root (RFC 9162 inclusion proof, SHA-256).
+    const REGISTRY_REPO = 'https://github.com/mikael230776-crypto/Fur-';
+
+    function hexToBytes(hex) {
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+      return out;
+    }
+    function bytesToHex(bytes) {
+      return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    async function hashNodeHex(leftHex, rightHex) {
+      const buf = new Uint8Array(65);
+      buf[0] = 0x01;
+      buf.set(hexToBytes(leftHex), 1);
+      buf.set(hexToBytes(rightHex), 33);
+      return bytesToHex(await crypto.subtle.digest('SHA-256', buf));
+    }
+    async function verifyInclusionHex(leafHash, leafIndex, treeSize, proof, rootHash) {
+      const isHash = (h) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h);
+      if (!isHash(leafHash) || !isHash(rootHash) || !Array.isArray(proof) || !proof.every(isHash)) return false;
+      if (!Number.isInteger(treeSize) || treeSize < 1) return false;
+      if (!Number.isInteger(leafIndex) || leafIndex < 0 || leafIndex >= treeSize) return false;
+      let fn = leafIndex;
+      let sn = treeSize - 1;
+      let result = leafHash;
+      for (const sibling of proof) {
+        if (sn === 0) return false;
+        if (fn % 2 === 1 || fn === sn) {
+          result = await hashNodeHex(sibling, result);
+          if (fn % 2 === 0) {
+            while (fn % 2 === 0 && fn !== 0) { fn = Math.floor(fn / 2); sn = Math.floor(sn / 2); }
+          }
+        } else {
+          result = await hashNodeHex(result, sibling);
+        }
+        fn = Math.floor(fn / 2);
+        sn = Math.floor(sn / 2);
+      }
+      return sn === 0 && result === rootHash;
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+    function londonDateTime(iso) {
+      if (!iso) return '—';
+      return new Intl.DateTimeFormat('en-GB', {
+        day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+        hour12: false, timeZone: 'Europe/London', timeZoneName: 'short'
+      }).format(new Date(iso));
+    }
+
+    async function showRegistrySeal(verificationId) {
+      const box = document.getElementById('sealProof');
+      try {
+        const response = await fetch('/api/registry-proof?verificationId=' + encodeURIComponent(verificationId));
+        if (response.status === 404) return;
+        const proof = await response.json();
+        box.replaceChildren();
+
+        if (proof.status === 'PENDING') {
+          box.className = 'seal-proof pending';
+          box.append(
+            el('h2', 'F.U.R Registry seal'),
+            el('p', 'This record will be sealed in the next signed registry batch, usually within the hour.')
+          );
+          box.hidden = false;
+          return;
+        }
+        if (!response.ok || !proof.root || !proof.leaf) return;
+
+        const included = await verifyInclusionHex(
+          proof.leaf.hash, proof.leaf.index, proof.root.tree_size, proof.proof, proof.root.root_hash
+        );
+        const checks = proof.checks || {};
+        const allGood = proof.status === 'ANCHORED' && included;
+        const batch = proof.root.batch_number;
+        const file = 'registry-roots/batch-' + String(batch).padStart(6, '0') + '.json';
+
+        box.className = 'seal-proof' + (allGood ? '' : ' problem');
+        box.append(el('h2', allGood
+          ? 'Sealed in the F.U.R Registry'
+          : 'F.U.R Registry check did not match'));
+        box.append(el('p', allGood
+          ? 'This product\u2019s verification record is locked into signed registry batch ' + batch +
+            '. Any change to the record after sealing would break the checks below.'
+          : 'This record no longer matches its sealed registry batch. Please contact F.U.R before relying on it.'));
+
+        const list = el('ul');
+        const item = (ok, text) => list.append(el('li', text, ok === true ? '' : ok === false ? 'fail' : 'skip'));
+        item(checks.record_unchanged, 'Record unchanged since it was sealed');
+        item(included, 'Included in batch ' + batch + '\u2019s Merkle root (checked in your browser)');
+        item(checks.root_signature_valid, 'Batch signed with F.U.R\u2019s registry key');
+        item(proof.timestamp ? true : null, proof.timestamp
+          ? 'Independently timestamped: ' + londonDateTime(proof.timestamp.gen_time)
+          : 'Independent timestamp not available');
+        box.append(list);
+
+        box.append(el('p', 'Sealed: ' + londonDateTime(proof.root.issued_at)));
+        const links = el('p');
+        const copy = el('a', 'Public copy of batch ' + batch + ' on GitHub');
+        copy.href = REGISTRY_REPO + '/blob/registry-roots/' + file;
+        copy.target = '_blank';
+        copy.rel = 'noopener';
+        const raw = el('a', 'Full proof (JSON)');
+        raw.href = '/api/registry-proof?verificationId=' + encodeURIComponent(verificationId);
+        raw.target = '_blank';
+        raw.rel = 'noopener';
+        links.append(copy, document.createTextNode(' · '), raw);
+        box.append(links);
+        box.append(el('p', 'Root: ' + proof.root.root_hash, 'small'));
+        box.hidden = false;
+      } catch (error) {
+        // The registry seal is extra evidence; the tap result above stands on its own.
+        box.hidden = true;
       }
     }
 
